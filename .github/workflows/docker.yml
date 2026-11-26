@@ -1,0 +1,125 @@
+name: docker
+
+# Images are only ever built from a release tag (X.Y.Z). A tag push builds that
+# tag; scheduled and manual runs rebuild the newest tag, or the tag a manual run
+# was started on. Untagged commits are never published.
+
+on:
+  push:
+    tags: ["[0-9]+.[0-9]+.[0-9]+"]
+  schedule:
+    - cron: "0 4 * * 1"   # weekly rebuild to pick up base-image security updates
+  workflow_dispatch:
+  pull_request:
+
+# One publishing run at a time, so a slower, older run can't move tags backwards.
+concurrency:
+  group: docker-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+
+jobs:
+  release:
+    # Decides what to test and publish. All outputs stay empty for pull
+    # requests, and while no release tag exists.
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.r.outputs.ref }}
+      version: ${{ steps.r.outputs.version }}
+      tags: ${{ steps.r.outputs.tags }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # all tags
+      - name: select release tag
+        id: r
+        env:
+          IMAGE: ghcr.io/itefix/ulaknode-web
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            exit 0
+          fi
+
+          pattern='^[0-9]+\.[0-9]+\.[0-9]+$'
+          releases="$(git tag -l | grep -E "$pattern" | sort -V || true)"
+          newest="$(tail -n1 <<< "$releases")"
+
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            version="$GITHUB_REF_NAME"
+          elif [[ -n "$newest" ]]; then
+            version="$newest"
+          else
+            echo "::notice::No release tag yet, nothing to publish."
+            exit 0
+          fi
+
+          if [[ ! "$version" =~ $pattern ]]; then
+            echo "::error::'$version' is not a release tag (X.Y.Z)."
+            exit 1
+          fi
+          file_version="$(git show "refs/tags/$version:VERSION" | tr -d '[:space:]')"
+          if [[ "$file_version" != "$version" ]]; then
+            echo "::error::Tag $version does not match VERSION ($file_version) at that tag."
+            exit 1
+          fi
+
+          # The X.Y and latest tags only move for the newest release they cover,
+          # so rebuilding or back-porting an older one leaves them alone.
+          minor="${version%.*}"
+          newest_in_minor="$(grep -E "^${minor//./\\.}\." <<< "$releases" | tail -n1)"
+          {
+            echo "ref=refs/tags/$version"
+            echo "version=$version"
+            echo "tags<<END"
+            echo "$IMAGE:$version"
+            if [[ "$version" == "$newest_in_minor" ]]; then echo "$IMAGE:$minor"; fi
+            if [[ "$version" == "$newest" ]]; then echo "$IMAGE:latest"; fi
+            echo "END"
+          } >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.ref }}   # empty means the triggering commit
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt pytest
+      - run: pytest
+      - name: build (no push)
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          build-args: APP_VERSION=dev
+
+  publish:
+    needs: [release, test]
+    if: needs.release.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.ref }}
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          pull: true
+          push: true
+          build-args: APP_VERSION=${{ needs.release.outputs.version }}
+          tags: ${{ needs.release.outputs.tags }}

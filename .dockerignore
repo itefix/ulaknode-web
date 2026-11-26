@@ -1,0 +1,19 @@
+.git
+.github
+.gitignore
+.dockerignore
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+tests
+pytest.ini
+
+# Secrets must never end up in the image
+**/.env
+**/.env.*
+
+.vscode
+.idea
+**/*.swp
+**/*~

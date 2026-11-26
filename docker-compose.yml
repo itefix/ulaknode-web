@@ -1,0 +1,44 @@
+services:
+  ulaknode-web:
+    # `docker compose up` runs the published image; add --build to build this
+    # directory instead.
+    image: ghcr.io/itefix/ulaknode-web:latest
+    build: .
+    container_name: ulaknode-web
+    restart: unless-stopped
+    # Shares the host's network, so 127.0.0.1 reaches ulaknode-agent and
+    # Postfix. The ulaknode container must use network_mode: host too. For
+    # other layouts, see "Configuring the connection" in README.md.
+    network_mode: host
+    environment:
+      # By default only this host, including a reverse proxy running on it,
+      # can reach the app. If the proxy is on another machine, set HOST to an
+      # address it can reach and TRUSTED_PROXY to its IP.
+      HOST: ${HOST:-127.0.0.1}
+      PORT: 5000
+      TRUSTED_PROXY: ${TRUSTED_PROXY:-127.0.0.1}
+      # The app refuses to start without the next four. Put them in a .env
+      # file next to this one (see README.md).
+      # The address users reach the app at; reset links are built from it.
+      PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL in .env}
+      # At least 32 characters, e.g. `openssl rand -hex 32`.
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      # At least 12 characters.
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}
+      # Must match ULAKNODE_AGENT_TOKEN on the ulaknode side exactly. It is
+      # the agent's only authentication besides its IP allow-list.
+      ULAKNODE_AGENT_TOKEN: ${ULAKNODE_AGENT_TOKEN:?set ULAKNODE_AGENT_TOKEN in .env}
+      ULAKNODE_AGENT_HOST: ${ULAKNODE_AGENT_HOST:-127.0.0.1}
+      ULAKNODE_AGENT_PORT: 8787
+      # ulaknode's Postfix, for sending password-reset emails.
+      SMTP_HOST: ${SMTP_HOST:-127.0.0.1}
+      SMTP_PORT: 25
+      # Encryption, off by default because 127.0.0.1 traffic stays on this
+      # host. Turn both on if ulaknode is reached over a network, see
+      # "Encrypting the connection" in README.md.
+      ULAKNODE_AGENT_TLS: ${ULAKNODE_AGENT_TLS:-}
+      ULAKNODE_AGENT_TLS_NAME: ${ULAKNODE_AGENT_TLS_NAME:-}
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-}
+      ULAKNODE_TLS_CA_FILE: ${ULAKNODE_TLS_CA_FILE:-}
+      # Sender address of those emails; use one on your own mail domain.
+      MAIL_FROM: ${MAIL_FROM:?set MAIL_FROM in .env}
